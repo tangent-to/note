@@ -45,8 +45,8 @@ export type LoadReason = 'hello' | 'disk-change' | 'open';
 
 type Handlers = {
   /** A file's content: the one to open on connect, a reply to open(), or an
-   *  external edit. */
-  onLoad: (path: string, content: string, reason: LoadReason) => void;
+   *  external edit. Return true if the notebook accepted this revision. */
+  onLoad: (path: string, content: string, reason: LoadReason) => boolean;
   /** Disk moved on since this tab loaded that file; the app decides what to do. */
   onConflict: (path: string, diskContent: string) => void;
   onSaved: (path: string) => void;
@@ -127,14 +127,14 @@ export function connectSync(h: Handlers): Promise<SyncHello | null> {
           syncData.set(data);
           return done({ root: msg.root ?? null, files, data, initial: msg.initial ?? null });
         }
-        case 'file': {
-          baseHashes.set(msg.path, msg.hash ?? '');
-          handlers?.onLoad(msg.path, msg.content, 'open');
-          return;
-        }
+        case 'file':
         case 'disk-change': {
-          baseHashes.set(msg.path, msg.hash ?? '');
-          handlers?.onLoad(msg.path, msg.content, 'disk-change');
+          const reason = msg.type === 'file' ? 'open' : 'disk-change';
+          // A dirty tab can decline a disk edit. Its next save must still
+          // carry the revision its edits were based on.
+          if (handlers?.onLoad(msg.path, msg.content, reason)) {
+            baseHashes.set(msg.path, msg.hash ?? '');
+          }
           return;
         }
         case 'saved': {

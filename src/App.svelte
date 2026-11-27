@@ -743,20 +743,20 @@
    * reader happens to be looking — the notebook on screen is no longer the
    * only one a disk edit could be about.
    */
-  function applySyncedContent(path: string, content: string, reason: LoadReason) {
+  function applySyncedContent(path: string, content: string, reason: LoadReason): boolean {
     const session = sessionForPath(path);
     // An external edit must not silently discard work in progress in the tab
     // that holds it.
     if (reason === 'disk-change' && session && get(session.dirty)) {
       showToast(`${path} changed on disk. Save or reload that tab to take the new version.`, 'error');
-      return;
+      return false;
     }
     // A file nobody opened is none of this browser's business. The companion
     // announces every notebook it sees change, new ones included; taking them
     // in would copy the whole folder into the library one editor save at a
     // time, and leave a row behind for every file later deleted. The list of
     // served files already shows them, as "not opened yet".
-    if (reason === 'disk-change' && !session) return;
+    if (reason === 'disk-change' && !session) return false;
     const name = path.split('/').pop() ?? 'notebook.js';
     // Discovery offers Observable `.html` notebooks too, so the parser follows
     // the file rather than assuming Tangent's own format.
@@ -766,7 +766,7 @@
       ({ notebook, losses } = parseNotebookFile(content, name));
     } catch (err: any) {
       showToast(`Couldn’t read ${path}: ${err.message}.`, 'error');
-      return;
+      return false;
     }
     // A file with no id of its own takes its path as its identity, exactly as
     // discovery does. Otherwise an Observable notebook was keyed by its title:
@@ -779,8 +779,10 @@
     // The companion owns this file, so its content replaces the tab already on
     // it rather than opening a second tab onto the same path.
     void openNotebook(notebook, { kind: 'disk', path }, { replaceContent: true });
+    conflictedPaths.delete(path);
     if (reason === 'disk-change') showToast(`Reloaded ${path} from disk`, 'info');
     reportLosses(notebook.name, losses);
+    return true;
   }
 
   function handleSyncConflict(path: string) {

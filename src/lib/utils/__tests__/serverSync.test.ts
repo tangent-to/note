@@ -10,14 +10,17 @@ const sent: string[] = [];
 
 class FakeSocket {
   static OPEN = 1;
+  static current: FakeSocket;
   readyState = 1;
   onopen: (() => void) | null = null;
   onmessage: ((e: { data: string }) => void) | null = null;
   onclose: (() => void) | null = null;
   onerror: (() => void) | null = null;
   constructor(_url: string) {
+    FakeSocket.current = this;
     queueMicrotask(() => this.onopen?.());
   }
+  receive(message: object) { this.onmessage?.({ data: JSON.stringify(message) }); }
   send(data: string) { sent.push(data); }
   close() {}
 }
@@ -35,7 +38,7 @@ describe('saveThroughSync', () => {
 
   it('sends the path as the key and the content as the payload', async () => {
     const sync = await import('../serverSync');
-    sync.connectSync({ onLoad() {}, onConflict() {}, onSaved() {} });
+    sync.connectSync({ onLoad: () => true, onConflict() {}, onSaved() {} });
     await Promise.resolve(); // the fake socket opens
     const ok = sync.saveThroughSync('guava/analysis.js', '// ---\n// title: x\n// ---\n', false);
     expect(ok).toBe(true);
@@ -48,9 +51,35 @@ describe('saveThroughSync', () => {
 
   it('refuses a notebook where a path belongs', async () => {
     const sync = await import('../serverSync');
-    sync.connectSync({ onLoad() {}, onConflict() {}, onSaved() {} });
+    sync.connectSync({ onLoad: () => true, onConflict() {}, onSaved() {} });
     await Promise.resolve();
     expect(() => sync.saveThroughSync('// ---\n// title: x\n', 'guava/analysis.js'))
       .toThrow(/expected a path first/);
+  });
+
+  it('uses the last accepted disk revision when saving after a disk change', async () => {
+    const sync = await import('../serverSync');
+    const onConflict = vi.fn();
+    const connected = sync.connectSync({
+      onLoad: (_path, content) => content !== 'rejected',
+      onConflict,
+      onSaved() {},
+    });
+    const socket = FakeSocket.current;
+    socket.receive({ type: 'hello' });
+    await connected;
+
+    const path = 'analysis.js';
+    socket.receive({ type: 'file', path, content: 'original', hash: 'original-hash' });
+    socket.receive({ type: 'disk-change', path, content: 'rejected', hash: 'external-hash' });
+    sync.saveThroughSync(path, 'local edits');
+    expect(JSON.parse(sent.at(-1)!)).toMatchObject({ baseHash: 'original-hash', force: false });
+
+    socket.receive({ type: 'conflict', path, content: 'rejected', hash: 'external-hash' });
+    expect(onConflict).toHaveBeenCalledWith(path, 'rejected');
+
+    socket.receive({ type: 'disk-change', path, content: 'accepted', hash: 'accepted-hash' });
+    sync.saveThroughSync(path, 'edits based on accepted content');
+    expect(JSON.parse(sent.at(-1)!)).toMatchObject({ baseHash: 'accepted-hash', force: false });
   });
 });
