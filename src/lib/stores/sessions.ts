@@ -38,7 +38,7 @@ export interface NotebookSession {
   readonly notebook: Writable<Notebook>;
   readonly origin: Writable<NotebookOrigin>;
   readonly selectedCellId: Writable<string | null>;
-  /** Differs from its origin (the file on disk, or the last exported .js). */
+  /** Has edits since the last explicit save or disk load. */
   readonly dirty: Writable<boolean>;
   readonly stale: Writable<Set<string>>;
   readonly runProgress: Writable<{ done: number; total: number } | null>;
@@ -147,9 +147,14 @@ function startAutosave(session: NotebookSession): () => void {
 /** Flush a pending write now, e.g. because the notebook is being closed. */
 export function flushAutosave(session: NotebookSession): void {
   if (!session.autosaveTimer) return;
-  clearTimeout(session.autosaveTimer);
+  void saveSessionToLibrary(session);
+}
+
+/** Write the latest document immediately and wait for the library. */
+export function saveSessionToLibrary(session: NotebookSession): Promise<string> {
+  if (session.autosaveTimer) clearTimeout(session.autosaveTimer);
   session.autosaveTimer = null;
-  void putNotebook(get(session.notebook), get(session.origin));
+  return putNotebook(get(session.notebook), get(session.origin));
 }
 
 // ─── Opening and closing ─────────────────────────────────────────────────────
@@ -205,7 +210,7 @@ function createSession(notebook: Notebook, origin: NotebookOrigin): NotebookSess
     notebook: writable(notebook),
     origin: writable(origin),
     selectedCellId: writable(notebook.cells[0]?.id ?? null),
-    dirty: writable(false),
+    dirty: writable(origin.kind === 'disk' && origin.pendingSave === true),
     stale: writable(new Set<string>()),
     runProgress: writable(null),
     consoleEntries: writable<ConsoleEntry[]>([]),

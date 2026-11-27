@@ -65,16 +65,20 @@ export function idbRequest<T>(
         let req: IDBRequest;
         try {
           const tx = db.transaction(store, mode);
-          tx.oncomplete = () => db.close();
-          tx.onabort = () => db.close();
           req = run(tx.objectStore(store));
+          tx.oncomplete = () => {
+            db.close();
+            resolve(req.result as T);
+          };
+          tx.onabort = () => {
+            db.close();
+            reject(tx.error ?? req.error ?? new Error('Database transaction aborted'));
+          };
         } catch (error) {
           db.close();
           reject(error instanceof Error ? error : new Error(String(error)));
           return;
         }
-        req.onsuccess = () => resolve(req.result as T);
-        req.onerror = () => reject(req.error ?? new Error('Database request failed'));
       })
   );
 }

@@ -15,8 +15,9 @@
   import { tick } from 'svelte';
 
   interface Props {
-    /** e.g. "Save to siuraa.js" or "Download .js". */
+    /** e.g. "Save to siuraa.js" or "Save in this browser". */
     saveLabel: string;
+    canSaveAs: boolean;
     canClose?: boolean;
     onnew?: () => void;
     onopen?: () => void;
@@ -28,6 +29,7 @@
 
   let {
     saveLabel,
+    canSaveAs,
     canClose = true,
     onnew,
     onopen,
@@ -133,7 +135,7 @@
       <button role="menuitem" class="file-item" onclick={() => run(onsave)}>
         <span>{saveLabel}</span><kbd>{mod}S</kbd>
       </button>
-      <button role="menuitem" class="file-item" onclick={() => run(onsaveas)}>
+      <button role="menuitem" class="file-item" disabled={!canSaveAs} onclick={() => run(onsaveas)}>
         <span>Save as…</span><kbd>{mod}Shift+S</kbd>
       </button>
       <button role="menuitem" class="file-item" onclick={() => run(onexport)}>

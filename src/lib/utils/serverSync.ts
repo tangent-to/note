@@ -6,7 +6,7 @@
  * diff), and an edit made outside the app (an editor, a coding agent) is
  * pushed back to the tab holding it. When the app is served from anywhere else
  * the socket simply never connects and everything falls back to
- * download-based saving.
+ * saving in the browser library.
  *
  * Every message is keyed by a path relative to the companion's root, so one
  * companion can own a directory of notebooks and several tabs can each be
@@ -46,10 +46,10 @@ export type LoadReason = 'hello' | 'disk-change' | 'open';
 type Handlers = {
   /** A file's content: the one to open on connect, a reply to open(), or an
    *  external edit. Return true if the notebook accepted this revision. */
-  onLoad: (path: string, content: string, reason: LoadReason) => boolean;
+  onLoad: (path: string, content: string, reason: LoadReason, hash: string) => boolean;
   /** Disk moved on since this tab loaded that file; the app decides what to do. */
   onConflict: (path: string, diskContent: string) => void;
-  onSaved: (path: string) => void;
+  onSaved: (path: string, hash: string) => void;
   /** The companion's file list changed. */
   onFiles?: (files: SyncFile[]) => void;
   /** A path the companion would not touch, or a file that has gone. */
@@ -105,7 +105,7 @@ export function connectSync(h: Handlers): Promise<SyncHello | null> {
     }
 
     syncStatus.set('connecting');
-    // No companion on this origin: give up quickly and stay in download mode.
+    // No companion on this origin: give up quickly and use the browser library.
     const timeout = setTimeout(() => {
       if (socket && socket.readyState !== WebSocket.OPEN) socket.close();
       syncStatus.set('offline');
@@ -132,14 +132,14 @@ export function connectSync(h: Handlers): Promise<SyncHello | null> {
           const reason = msg.type === 'file' ? 'open' : 'disk-change';
           // A dirty tab can decline a disk edit. Its next save must still
           // carry the revision its edits were based on.
-          if (handlers?.onLoad(msg.path, msg.content, reason)) {
+          if (handlers?.onLoad(msg.path, msg.content, reason, msg.hash ?? '')) {
             baseHashes.set(msg.path, msg.hash ?? '');
           }
           return;
         }
         case 'saved': {
           baseHashes.set(msg.path, msg.hash ?? '');
-          handlers?.onSaved(msg.path);
+          handlers?.onSaved(msg.path, msg.hash ?? '');
           return;
         }
         case 'conflict': {
@@ -197,7 +197,7 @@ export function openSyncFile(path: string): boolean {
 
 /**
  * Write a notebook through the companion. Returns false when none is
- * connected, so the caller can fall back to a download.
+ * connected, so the caller can save to the browser library.
  * `force` skips the on-disk conflict check (used after the user confirms).
  * `create` marks a write to a new file (Save As): the companion refuses it with
  * `exists` if the file is already there, unless `force` is also set.
@@ -206,7 +206,8 @@ export function saveThroughSync(
   path: string,
   content: string,
   force = false,
-  create = false
+  create = false,
+  baseHash = baseHashes.get(path) ?? null
 ): boolean {
   // A path never spans lines; a notebook always does. The two arguments were
   // once swapped at the call site, which sent the whole notebook as the path
@@ -219,7 +220,7 @@ export function saveThroughSync(
     type: 'save',
     path,
     content,
-    baseHash: baseHashes.get(path) ?? null,
+    baseHash,
     force,
     create,
   }));

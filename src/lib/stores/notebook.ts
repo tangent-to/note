@@ -37,16 +37,7 @@ export const recentFiles = writable<Array<{path: string; name: string; timestamp
 // Currently selected cell, in the notebook on screen.
 export const selectedCellId = sessionStore<string | null>((s) => s.selectedCellId, null);
 
-/**
- * The notebook differs from its **origin** — the file a `note serve` companion
- * owns, or the last exported `.js`. This is what Ctrl+S clears and what the
- * header's "modified" mark reflects.
- *
- * It is deliberately NOT "unsaved work". Every edit is written to the local
- * library a moment later (see sessions.startAutosave), so nothing is ever at
- * risk of being lost by closing a tab or switching notebooks. Conflating the
- * two is what made the old app prompt "save first?" before every navigation.
- */
+/** Edits since the notebook was last explicitly saved or loaded from disk. */
 export const notebookDirty = sessionStore<boolean>((s) => s.dirty, false);
 
 /** Where the current notebook came from; carried into its library entry. */
@@ -195,14 +186,6 @@ export function getNextExecutionOrder(): number {
 
 export function markNotebookDirty(): void {
   notebookDirty.set(true);
-}
-
-// Mark the notebook as matching its origin (just saved to disk, or just loaded
-// from one). It does not touch the library autosave: the two are independent,
-// and cancelling one here used to mean a notebook loaded from a file never
-// reached the library at all.
-export function markNotebookClean(): void {
-  notebookDirty.set(false);
 }
 
 // Add file to recent files list

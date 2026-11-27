@@ -11,12 +11,8 @@
  * entry in IndexedDB, keyed by its id. Closing a notebook (or opening another)
  * loses nothing — the entry stays until you delete it deliberately.
  *
- * Two ideas that used to be one, and must not be confused again:
- *
- *   - **Saved to the library** — automatic, debounced, silent, always. Nothing
- *     the user has to think about, and nothing that can prompt them.
- *   - **Synced to its origin** — the file on disk, or an exported `.js`. That
- *     is what Ctrl+S does and what `notebookDirty` tracks.
+ * Edits autosave to the library. Save also writes to disk for a linked
+ * notebook when its companion is available.
  *
  * Ids round-trip through the `.js` file (`// id:` in the frontmatter, see
  * fileOperations), so a notebook keeps one identity wherever it is reached
@@ -29,12 +25,23 @@ import { NOTEBOOKS, idbRequest } from './idb';
 
 /** Where a notebook came from, and where Ctrl+S should put it back. */
 export type NotebookOrigin =
-  | { kind: 'local' }
+  | { kind: 'local'; firstSaveRoot?: string }
   | { kind: 'sample' }
   /** Owned by a `note serve` companion; `path` is the file it writes. */
-  | { kind: 'disk'; path: string }
+  | { kind: 'disk'; path: string; root?: string; baseHash?: string; pendingSave?: boolean }
   | { kind: 'url'; href: string }
   | { kind: 'import'; filename: string };
+
+/** Where the Save command can write the notebook in the current workspace. */
+export function notebookSaveTarget(
+  origin: NotebookOrigin,
+  connectedRoot: string | null
+): 'disk' | 'choose-file' | 'library' {
+  if (connectedRoot === null) return 'library';
+  if (origin.kind === 'disk' && (origin.root === undefined || origin.root === connectedRoot)) return 'disk';
+  if (origin.kind === 'local' && origin.firstSaveRoot === connectedRoot) return 'choose-file';
+  return 'library';
+}
 
 /** A library row: everything the Storage panel needs, without the payload. */
 export interface LibraryEntry {

@@ -15,7 +15,6 @@
     currentNotebook,
     notebookFiles,
     createNewNotebook,
-    markNotebookClean,
     notebookDirty,
     staleCells,
     reactiveMode,
@@ -56,15 +55,16 @@
     openSession,
     rekeySession,
     resetRunState,
+    saveSessionToLibrary,
     sessionById,
     sessions,
     setActive,
     startPersistingSessions,
+    type NotebookSession,
   } from './lib/stores/sessions';
   import { theme, toggleTheme } from './lib/utils/theme';
   import { handleGlobalKeydown } from './lib/utils/keyboardShortcuts';
   import {
-    saveNotebook,
     exportNotebookSource,
     parseJSNotebook,
     parseNotebookFile,
@@ -80,6 +80,7 @@
     libraryEntries,
     libraryPersistent,
     migrateLegacyAutosave,
+    notebookSaveTarget,
     putNotebook,
     refreshLibrary,
     type LibraryEntry,
@@ -88,7 +89,6 @@
   import { parseImportRequest, decodeRedirect, fetchNotebookFromUrl, notebooksEquivalent, type ImportRequest } from './lib/utils/urlImport';
   import {
     connectSync,
-    isSyncConnected,
     openSyncFile,
     saveThroughSync,
     syncFiles,
@@ -260,6 +260,20 @@
     void loadEnvironment();
   });
 
+  $effect(() => {
+    if ($syncStatus === 'offline') {
+      for (const { session } of diskSaves.values()) {
+        if (sessionById(session.id) === session) void saveInBrowser(session);
+      }
+      diskSaves.clear();
+      conflictedPaths.clear();
+      if (saveAs && pendingSaveAs) {
+        pendingSaveAs = null;
+        saveAs = { ...saveAs, error: 'The companion disconnected before confirming the save.' };
+      }
+    }
+  });
+
   // Mirror the notebook name into the browser tab so multiple notebooks are
   // tellable apart; falls back to the app name.
   $effect(() => {
@@ -295,16 +309,26 @@
 
     // A `note serve` companion owns files on disk, and they win over the
     // library copy: they are what git tracks. When none answers, nothing
-    // changes and the app stays in download mode.
+    // changes and the app saves to the browser library.
     connectSync({
-      onLoad: (path, content, reason) => applySyncedContent(path, content, reason),
+      onLoad: applySyncedContent,
       onConflict: (path) => handleSyncConflict(path),
-      onSaved: (path) => {
-        if (finishSaveAs(path)) return;
-        sessionForPath(path)?.dirty.set(false);
+      onSaved: (path, hash) => {
+        if (finishSaveAs(path, hash)) return;
+        const sent = diskSaves.get(path);
+        diskSaves.delete(path);
+        const session = sessionForPath(path);
+        const origin = session && get(session.origin);
+        if (sent && session === sent.session && origin?.kind === 'disk') {
+          const dirty = get(session.notebook) !== sent.notebook;
+          session.dirty.set(dirty);
+          session.origin.set({ ...origin, baseHash: hash, pendingSave: dirty });
+          void saveSessionToLibrary(session);
+        }
         showToast(`Saved ${path}`, 'info');
       },
       onRefused: (path, message) => {
+        if (path) diskSaves.delete(path);
         if (saveAs && pendingSaveAs && path === pendingSaveAs.path) {
           saveAs = { ...saveAs, error: message };
           pendingSaveAs = null;
@@ -325,7 +349,7 @@
         // names none, so the tabs from last time come back and any of them
         // backed by a file on disk is refreshed from it.
         if (hello.initial) {
-          openSyncFile(hello.initial);
+          await openDiskFile(hello.initial);
         } else {
           // Never fall back to the bundled example here: the companion is
           // serving real, git-tracked notebooks, and loading the example would
@@ -334,12 +358,13 @@
           // file. Its first file is the better greeting.
           await restoreSessions({ fallback: hello.files.length > 0 ? 'none' : 'sample' });
           if (get(sessions).length === 0 && hello.files.length > 0) {
-            openSyncFile(hello.files[0].path);
+            await openDiskFile(hello.files[0].path);
           }
         }
         for (const session of get(sessions)) {
           const origin = get(session.origin);
-          if (origin.kind === 'disk') openSyncFile(origin.path);
+          if (origin.kind === 'disk' && !origin.pendingSave &&
+              notebookSaveTarget(origin, hello.root) === 'disk') openSyncFile(origin.path);
         }
       } else if (importRequest) {
         await loadNotebookFromUrl(importRequest);
@@ -361,8 +386,9 @@
     // does lose it.
     const beforeUnload = (e: BeforeUnloadEvent) => {
       // Across every open tab, not just the one on screen.
-      const anyUnwritten =
-        isSyncConnected() && get(sessions).some((session) => get(session.dirty));
+      const anyUnwritten = get(sessions).some((session) =>
+        get(session.dirty) && notebookSaveTarget(get(session.origin), connectedRoot()) === 'disk'
+      );
       const atRisk = !get(libraryPersistent) || anyUnwritten;
       if (atRisk) {
         e.preventDefault();
@@ -467,10 +493,22 @@
    * happens to be holding, and taking the library's copy would quietly hide an
    * edit made in an editor since.
    */
-  function openDiskFile(path: string) {
+  async function openDiskFile(path: string) {
     const existing = sessionForPath(path);
     if (existing) {
       setActive(existing.id);
+      return;
+    }
+    // An explicit browser save made while disconnected is a pending disk edit.
+    // Offer that draft even when the companion was launched for a single file.
+    const root = connectedRoot();
+    const pending = get(libraryEntries).find(({ origin }) =>
+      origin.kind === 'disk' && origin.path === path && origin.pendingSave &&
+      notebookSaveTarget(origin, root) === 'disk'
+    );
+    const record = pending && await getNotebookRecord(pending.id);
+    if (record && connectedRoot() === root) {
+      await openNotebook(record.notebook, record.origin);
       return;
     }
     if (!openSyncFile(path)) {
@@ -697,7 +735,10 @@
   // No unsaved-work guard on either of these any more: whatever is open is
   // already in the library, so opening something else cannot lose it.
   function handleNewNotebook() {
-    void openNotebook(createNewNotebook(), { kind: 'local' });
+    const root = connectedRoot();
+    void openNotebook(createNewNotebook(), root === null
+      ? { kind: 'local' }
+      : { kind: 'local', firstSaveRoot: root });
   }
 
   function handleImportNotebook() {
@@ -730,9 +771,11 @@
 
   /** The open tab linked to `path`, if any. */
   function sessionForPath(path: string) {
+    const root = connectedRoot();
     return get(sessions).find((session) => {
       const origin = get(session.origin);
-      return origin.kind === 'disk' && origin.path === path;
+      return origin.kind === 'disk' && origin.path === path &&
+        notebookSaveTarget(origin, root) === 'disk';
     }) ?? null;
   }
 
@@ -743,12 +786,14 @@
    * reader happens to be looking — the notebook on screen is no longer the
    * only one a disk edit could be about.
    */
-  function applySyncedContent(path: string, content: string, reason: LoadReason): boolean {
+  function applySyncedContent(path: string, content: string, reason: LoadReason, hash: string): boolean {
     const session = sessionForPath(path);
     // An external edit must not silently discard work in progress in the tab
     // that holds it.
-    if (reason === 'disk-change' && session && get(session.dirty)) {
-      showToast(`${path} changed on disk. Save or reload that tab to take the new version.`, 'error');
+    const origin = session && get(session.origin);
+    if (session && origin?.kind === 'disk' &&
+        (origin.pendingSave || (reason === 'disk-change' && get(session.dirty)))) {
+      showToast(`${path} has disk changes. Save the tab to check for conflicts.`, 'error');
       return false;
     }
     // A file nobody opened is none of this browser's business. The companion
@@ -778,7 +823,8 @@
     if (!ownId) notebook.id = pathNotebookId(path);
     // The companion owns this file, so its content replaces the tab already on
     // it rather than opening a second tab onto the same path.
-    void openNotebook(notebook, { kind: 'disk', path }, { replaceContent: true });
+    void openNotebook(notebook, { kind: 'disk', path, root: connectedRoot() ?? undefined, baseHash: hash },
+      { replaceContent: true });
     conflictedPaths.delete(path);
     if (reason === 'disk-change') showToast(`Reloaded ${path} from disk`, 'info');
     reportLosses(notebook.name, losses);
@@ -786,27 +832,38 @@
   }
 
   function handleSyncConflict(path: string) {
+    diskSaves.delete(path);
     showToast(`${path} changed on disk since you opened it. Save again to overwrite.`, 'error');
     conflictedPaths.add(path);
   }
 
   /** Paths the companion has refused once; a second save overwrites on purpose. */
   const conflictedPaths = new Set<string>();
+  const diskSaves = new Map<string, { session: NotebookSession; notebook: NotebookDoc }>();
+
+  function connectedRoot(): string | null {
+    return get(syncStatus) === 'connected' ? get(syncRoot) : null;
+  }
 
   async function performSaveShortcut() {
-    const notebook = get(currentNotebook);
-    if (!notebook) return;
+    const session = currentSession();
+    if (!session) return;
+    const notebook = get(session.notebook);
+    const origin = get(session.origin);
+    const target = notebookSaveTarget(origin, connectedRoot());
     try {
-      // With a companion, save writes this notebook's own file in place so git
-      // sees the diff. A tab that came from a link or the library has no file
-      // to write to and still exports a download.
-      const origin = get(currentOrigin);
-      if (isSyncConnected() && origin.kind === 'disk') {
+      if (target === 'choose-file') {
+        if (!saveAs) openSaveAs();
+        return;
+      }
+      if (target === 'disk' && origin.kind === 'disk') {
+        if (diskSaves.has(origin.path)) return;
         // Write back the format the file is in. Saving Tangent's `.js` source
         // into someone's Observable `.html` would destroy it.
         const { content, losses } = serializeForPath(notebook, origin.path);
         // A second save after a conflict warning overwrites deliberately.
-        if (saveThroughSync(origin.path, content, conflictedPaths.has(origin.path))) {
+        if (saveThroughSync(origin.path, content, conflictedPaths.has(origin.path), false, origin.baseHash)) {
+          diskSaves.set(origin.path, { session, notebook });
           conflictedPaths.delete(origin.path);
           // Only an Observable file can lose anything, and only when it holds
           // something the format has no word for.
@@ -814,13 +871,25 @@
           return;
         }
       }
-      await saveNotebook(notebook);
-      markNotebookClean();
-      console.info('Notebook checkpoint exported as .js');
+      await saveInBrowser(session);
     } catch (err) {
       console.error('Save failed', err);
-      showToast('Couldn’t export the notebook. See the console for details.', 'error');
+      showToast('Couldn’t save the notebook. See the console for details.', 'error');
     }
+  }
+
+  async function saveInBrowser(session: NotebookSession) {
+    const notebook = get(session.notebook);
+    const origin = get(session.origin);
+    const pending = origin.kind === 'disk' && get(session.dirty);
+    if (pending) session.origin.set({ ...origin, pendingSave: true });
+    await saveSessionToLibrary(session);
+    if (!get(libraryPersistent)) {
+      showToast('Browser storage is unavailable. Use Export to keep a copy.', 'error');
+      return;
+    }
+    if (origin.kind !== 'disk' && get(session.notebook) === notebook) session.dirty.set(false);
+    showToast(pending ? 'Saved in this browser · Disk file pending' : 'Saved in this browser', 'info');
   }
 
   /**
@@ -832,8 +901,7 @@
    * extension picks the format — `.js` for Tangent's, `.html` for Observable's
    * — which is how an Observable notebook becomes a Tangent one, and back.
    *
-   * Only the companion can write a file. Without it there is nowhere to save
-   * *to*, so this hands over to the Export dialog, which downloads.
+   * The companion writes the file. Export handles downloads.
    */
   let saveAs: {
     path: string;
@@ -844,26 +912,22 @@
     error: string | null;
   } | null = $state(null);
 
-  /**
-   * What Save will do for the notebook on screen, said in the File menu: write
-   * its own file when the companion links it to one, download otherwise. The
-   * same keystroke does either, so the menu is where that gets spelled out.
-   */
-  const saveLabel = $derived(
-    $syncStatus === 'connected' && $currentOrigin.kind === 'disk'
-      ? `Save to ${$currentOrigin.path.split('/').pop()}`
-      : 'Download .js'
-  );
+  const servedRoot = $derived($syncStatus === 'connected' ? $syncRoot : null);
+  const saveLabel = $derived.by(() => {
+    const target = notebookSaveTarget($currentOrigin, servedRoot);
+    if (target === 'disk' && $currentOrigin.kind === 'disk') return `Save to ${$currentOrigin.path.split('/').pop()}`;
+    if (target === 'choose-file') return 'Save to a file…';
+    return 'Save in this browser';
+  });
 
   /** The write in flight, so the companion's reply can be matched to it. */
-  let pendingSaveAs: { path: string; oldId: string; notebook: NotebookDoc } | null = null;
+  let pendingSaveAs: { path: string; source: NotebookDoc; notebook: NotebookDoc } | null = null;
 
   function openSaveAs() {
     const notebook = get(currentNotebook);
     if (!notebook) return;
-    if (!isSyncConnected()) {
-      showToast('Saving to a file needs note serve. Exporting a download instead.', 'info');
-      showExportDialog = true;
+    if (connectedRoot() === null) {
+      showToast('Save As needs a served folder. Use Export to download a copy.', 'info');
       return;
     }
     const origin = get(currentOrigin);
@@ -879,7 +943,7 @@
   function confirmSaveAs() {
     const notebook = get(currentNotebook);
     const session = currentSession();
-    if (!saveAs || !notebook || !session) return;
+    if (!saveAs || !notebook || !session || pendingSaveAs) return;
 
     const path = saveAs.path.trim().replace(/^\.\//, '');
     if (!/\.(js|html)$/i.test(path)) {
@@ -892,7 +956,7 @@
     }
 
     const origin = get(currentOrigin);
-    if (origin.kind === 'disk' && origin.path === path) {
+    if (origin.kind === 'disk' && origin.path === path && notebookSaveTarget(origin, connectedRoot()) === 'disk') {
       // The file this tab already is: that is a plain save.
       saveAs = null;
       void performSaveShortcut();
@@ -915,7 +979,7 @@
       return;
     }
 
-    pendingSaveAs = { path, oldId: session.id, notebook: renamed };
+    pendingSaveAs = { path, source: notebook, notebook: renamed };
     // `exists` means the reader has already been told the file is there and
     // confirmed; only then is the write forced over it.
     if (!saveThroughSync(path, content, saveAs.exists, true)) {
@@ -925,13 +989,22 @@
   }
 
   /** The companion wrote the Save As target: move the tab onto it. */
-  function finishSaveAs(path: string): boolean {
+  function finishSaveAs(path: string, hash: string): boolean {
     if (!pendingSaveAs || pendingSaveAs.path !== path) return false;
-    const { oldId, notebook } = pendingSaveAs;
+    const { source, notebook } = pendingSaveAs;
     pendingSaveAs = null;
     saveAs = null;
-    const moved = rekeySession(oldId, notebook, { kind: 'disk', path });
-    if (moved) void putNotebook(get(moved.notebook), get(moved.origin), { opened: true });
+    const session = sessionById(source.id);
+    const latest = session && get(session.notebook);
+    const dirty = latest !== null && latest !== source;
+    const moved = rekeySession(source.id, dirty ? { ...latest, id: notebook.id } : notebook, {
+      kind: 'disk', path, root: connectedRoot() ?? undefined, baseHash: hash,
+      pendingSave: dirty,
+    });
+    if (moved) {
+      moved.dirty.set(dirty);
+      void putNotebook(get(moved.notebook), get(moved.origin), { opened: true });
+    }
     showToast(`Saved as ${path}`, 'info');
     return true;
   }
@@ -1226,6 +1299,7 @@
       </button>
       <FileMenu
         saveLabel={saveLabel}
+        canSaveAs={servedRoot !== null}
         canClose={$activeSessionId !== null}
         onnew={handleNewNotebook}
         onopen={handleImportNotebook}
@@ -1300,7 +1374,7 @@
 
   <StatusBar
     origin={$currentOrigin}
-    connected={$syncStatus === 'connected'}
+    {servedRoot}
     cells={$currentNotebook ? $currentNotebook.cells.length : null}
     dirty={$notebookDirty}
     busy={$kernelBusy}

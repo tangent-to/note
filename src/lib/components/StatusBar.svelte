@@ -12,12 +12,11 @@
    * mode you can see is the mode you can change, and the kernel says where cells
    * run — which is the first thing to check when audio plays nowhere.
    */
-  import type { NotebookOrigin } from '../utils/notebookLibrary';
+  import { notebookSaveTarget, type NotebookOrigin } from '../utils/notebookLibrary';
 
   interface Props {
     origin: NotebookOrigin;
-    /** A `note serve` companion is connected, so "no file" means something. */
-    connected: boolean;
+    servedRoot: string | null;
     cells: number | null;
     dirty?: boolean;
     busy?: boolean;
@@ -31,7 +30,7 @@
 
   let {
     origin,
-    connected,
+    servedRoot,
     cells,
     dirty = false,
     busy = false,
@@ -45,16 +44,14 @@
 
   // What Ctrl+S will do, said as a place rather than a verb.
   const where = $derived.by(() => {
-    if (origin.kind === 'disk') {
+    const target = notebookSaveTarget(origin, servedRoot);
+    if (target === 'disk' && origin.kind === 'disk') {
       return { label: origin.path.split('/').pop() ?? origin.path, title: `${origin.path}. Ctrl/Cmd+S writes this file.`, linked: true };
     }
-    if (origin.kind === 'url') {
-      return { label: 'from a link', title: `${origin.href}. Ctrl/Cmd+S exports a download.`, linked: false };
+    if (target === 'choose-file') {
+      return { label: 'new notebook', title: 'Ctrl/Cmd+S asks for a filename in the served folder.', linked: false };
     }
-    if (connected) {
-      return { label: 'not on disk', title: 'This notebook has no file in the served folder. Ctrl/Cmd+S exports a download; Save as… gives it a file.', linked: false };
-    }
-    return { label: 'in this browser', title: 'Kept in this browser’s library. Ctrl/Cmd+S exports a download.', linked: false };
+    return { label: 'in this browser', title: 'Ctrl/Cmd+S saves to this browser’s library.', linked: false };
   });
 </script>
 
@@ -68,9 +65,9 @@
       </svg>
       {where.label}
     </span>
-    {#if dirty}
-      <span class="segment unsaved" title="Unsaved changes. Ctrl/Cmd+S to write them.">
-        <span class="dot" aria-hidden="true"></span>unsaved
+    {#if dirty && origin.kind === 'disk'}
+      <span class="segment unsaved" title="Changes still need to be written to the disk file.">
+        <span class="dot" aria-hidden="true"></span>disk file pending
       </span>
     {/if}
     {#if cells !== null}

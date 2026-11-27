@@ -9,6 +9,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { get } from 'svelte/store';
 import type { Notebook } from '../../types/notebook';
+import { putNotebook } from '../../utils/notebookLibrary';
 
 // The library writes through IndexedDB and the kernel spawns Workers; neither
 // exists in Node and neither is what these tests are about.
@@ -33,6 +34,7 @@ import {
   openSession,
   rekeySession,
   resetRunState,
+  saveSessionToLibrary,
   sessionById,
   withoutRunState,
   sessions,
@@ -57,6 +59,20 @@ beforeEach(() => {
   for (const session of get(sessions)) closeSession(session.id);
   sessions.set([]);
   activeSessionId.set(null);
+});
+
+describe('saveSessionToLibrary', () => {
+  it('commits the current notebook, including a restored pending disk edit', async () => {
+    const origin = {
+      kind: 'disk', path: 'analysis.js', root: '/work', baseHash: 'previous', pendingSave: true,
+    } as const;
+    const session = openSession(makeNotebook('a'), origin);
+    expect(get(session.dirty)).toBe(true);
+    session.notebook.update((notebook) => ({ ...notebook, name: 'Latest draft' }));
+    await saveSessionToLibrary(session);
+    expect(putNotebook).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'Latest draft' }), origin);
+    expect(session.autosaveTimer).toBeNull();
+  });
 });
 
 describe('openSession', () => {

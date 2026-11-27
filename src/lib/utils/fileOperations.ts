@@ -83,12 +83,6 @@ export function serializeForPath(
   return { content: serializeNotebook(notebook), losses: [] };
 }
 
-export async function saveNotebook(notebook: Notebook): Promise<void> {
-  const baseName = slugify(notebook.name || 'notebook');
-  const content = await exportNotebookSource(notebook);
-  downloadText(content, `${baseName}.js`, 'text/javascript');
-}
-
 export function parseJSNotebook(text: string, filename = 'notebook.js') {
   const lines = text.split('\n');
   const metadata: Record<string, string> = {};

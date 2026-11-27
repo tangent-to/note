@@ -9,6 +9,7 @@ import { describe, it, expect } from 'vitest';
 import {
   buildRecord,
   entryOf,
+  notebookSaveTarget,
   originLabel,
   serializableNotebook,
   sortEntries,
@@ -27,6 +28,31 @@ function makeNotebook(over: Partial<Notebook> = {}): Notebook {
     ...over,
   };
 }
+
+describe('Save destination', () => {
+  const root = '/work/analysis';
+
+  it('keeps existing browser notebooks and imports in the library even under note serve', () => {
+    expect(notebookSaveTarget({ kind: 'local' }, root)).toBe('library');
+    expect(notebookSaveTarget({ kind: 'import', filename: 'analysis.js' }, root)).toBe('library');
+    expect(notebookSaveTarget({ kind: 'url', href: 'https://example.com/analysis.js' }, root)).toBe('library');
+  });
+
+  it('asks for a filename only in the served folder where the notebook was created', () => {
+    const origin = { kind: 'local', firstSaveRoot: root } as const;
+    expect(notebookSaveTarget(origin, root)).toBe('choose-file');
+    expect(notebookSaveTarget(origin, null)).toBe('library');
+    expect(notebookSaveTarget(origin, '/work/another')).toBe('library');
+  });
+
+  it('saves a linked file only through its own companion', () => {
+    const origin = { kind: 'disk', path: 'analysis.js', root } as const;
+    expect(notebookSaveTarget(origin, root)).toBe('disk');
+    expect(notebookSaveTarget(origin, null)).toBe('library');
+    expect(notebookSaveTarget(origin, '/work/another')).toBe('library');
+    expect(notebookSaveTarget({ kind: 'disk', path: 'legacy.js' }, root)).toBe('disk');
+  });
+});
 
 describe('identity', () => {
   it('keys a notebook by its own id, whatever it was reached from', () => {

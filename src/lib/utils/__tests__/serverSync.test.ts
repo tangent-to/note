@@ -82,4 +82,13 @@ describe('saveThroughSync', () => {
     sync.saveThroughSync(path, 'edits based on accepted content');
     expect(JSON.parse(sent.at(-1)!)).toMatchObject({ baseHash: 'accepted-hash', force: false });
   });
+
+  it('sends the stored base revision when saving a draft restored after reconnecting', async () => {
+    const sync = await import('../serverSync');
+    const connected = sync.connectSync({ onLoad: () => false, onConflict() {}, onSaved() {} });
+    FakeSocket.current.receive({ type: 'hello' });
+    await connected;
+    sync.saveThroughSync('analysis.js', 'restored draft', false, false, 'stored-hash');
+    expect(JSON.parse(sent.at(-1)!)).toMatchObject({ baseHash: 'stored-hash', force: false });
+  });
 });
